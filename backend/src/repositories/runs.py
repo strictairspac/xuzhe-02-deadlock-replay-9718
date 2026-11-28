@@ -3,7 +3,7 @@ from sqlalchemy import and_, or_, select
 from src.constants import Action, LEASE_MS, MAX_ATTEMPTS, Status
 from src.database import engine
 from src.encoding import checksum, new_id, now_ms
-from src.models import inputs, results, runs
+from src.models import actions, inputs, results, runs
 from src.repositories.audit import record
 
 
@@ -71,7 +71,18 @@ def get_run(run_id: str):
     ).where(runs.c.id == run_id)
     with engine.connect() as connection:
         row = connection.execute(query).mappings().first()
-        return dict(row) if row else None
+        if row is None:
+            return None
+        data = dict(row)
+        # 复盘结束前即可读到已确认动作；已结束的运行，证据里也带完整有序动作。
+        data["confirmed_actions"] = [
+            {"seq": item["seq"], "kind": item["kind"], "detail": item["detail"]}
+            for item in connection.execute(
+                select(actions.c.seq, actions.c.kind, actions.c.detail)
+                .where(actions.c.run_id == run_id).order_by(actions.c.seq)
+            ).mappings()
+        ]
+        return data
 
 
 def list_runs(limit: int, offset: int):

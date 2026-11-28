@@ -40,6 +40,15 @@ results = Table(
     Column("checksum", String(64), nullable=False),
     Column("evidence", JSON, nullable=False),
 )
+actions = Table(
+    "run_actions", metadata,
+    Column("run_id", String(36), ForeignKey("runs.id"), primary_key=True),
+    Column("seq", Integer, primary_key=True),
+    Column("kind", String(16), nullable=False),
+    Column("detail", JSON, nullable=False),
+    Column("created_at_ms", BigInteger, nullable=False),
+    Index("actions_run_order", "run_id", "seq", unique=True),
+)
 audits = Table(
     "audit_events", metadata,
     Column("id", String(36), primary_key=True),

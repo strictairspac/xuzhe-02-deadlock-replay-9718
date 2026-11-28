@@ -15,6 +15,16 @@
 
 按共享锁、独占锁与请求排队次序建立等待图，用 Tarjan 强连通分量定位环。优先回滚保护级较低、已完成渲染帧较少、启动较晚的任务，每次撤销后重建等待图。
 
+### 可中断续跑的复盘动作日志
+
+重放被拆成一个个确定的动作（授锁 `grant`、回滚 `rollback`），逐个先落库再应用：
+
+- 每个动作按已确认动作数获得连续序号 `seq`，写入 `run_actions` 表，主键 `(run_id, seq)`。
+- 复盘在任意动作后中断，接手方读回已确认动作、在内存重建锁状态后，从下一个动作续跑，无需等待租约超时的执行者退出。
+- 升级尚未完成的事务仍持有原共享锁（自己的 S 不阻挡自己的 S→X 升级）；待授锁请求按 `(waiting_since_ms, transaction)` 保留原队列次序。
+- 动作决策是纯函数，同一份锁状态永远得到同一动作。两个执行者并发续跑时，同一序号的后到写入被 `WHERE NOT EXISTS` 守卫与主键约束丢弃，不会重复记录授锁或回滚，已读到的动作和顺序也不会改变。
+- `GET /api/runs/{id}` 在复盘结束前即可读到 `confirmed_actions`；成功后导出的证据里带完整、有序的 `actions`，并以权威动作日志重建最终结果。
+
 有界的字幕调度快照重放，保留已获的锁；不读取生产锁表，不模拟 InnoDB 的间隙锁或恢复进度。
 
 ## 启动
@@ -146,13 +156,25 @@ API 网关 `http://127.0.0.1:18471`。直接后端端口为 `19471`，数据库�
 
 ## 目录与配置
 
-- `backend/src/domain/` 包含业务规格、输入、样本和机制实现。
+- `backend/src/domain/` 包含业务规格、输入、样本和机制实现；`engine.py` 提供纯决策 `next_action`、动作应用 `apply_action` 与可续跑的 `replay(payload, confirmed)`。
+- `backend/src/repositories/action_log.py` 负责动作日志的幂等追加与按序号读回；`services/execution.py` 实现读回已确认动作、断点续跑的执行循环。
 - `backend/src/routes/`、`services/`、`repositories/` 对应接口、执行和存取。
-- `backend/src/models.py` 定义用户、批次、任务、运行证据与审计表。
+- `backend/src/models.py` 定义用户、批次、任务、运行证据、复盘动作与审计表。
 - `backend/src/constants.py` 和 OpenAPI 定义角色与运行状态。任务状态依次为 queued、running、succeeded 或 failed。
 - `.env.example` 包含回环端口、数据库驱动、Redis 地址、JWT 与 seed 配置。
 - 开发时可以用 `docker compose up -d --build backend worker` 单独迭代 Python 服务。BI 或其他下游可读取导出的 JSON。
 - 停止并清除本次演示数据使用 `docker compose down -v --remove-orphans`。
+
+## 本地测试
+
+纯领域与仓储测试使用 SQLite 内存库，不依赖 docker 基础设施：
+
+```bash
+pip install -r backend/requirements-test.txt
+cd backend && python -m pytest tests/ -q
+```
+
+测试覆盖：死锁解环与牺牲者选择、S→X 共享锁升级、队列次序、断点续跑前缀稳定、动作日志幂等（并发同序号不重复）以及重复接手的幂等性。
 
 ## 许可证
 
